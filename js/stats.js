@@ -3,7 +3,7 @@
 (function(){
 'use strict';
 /* ↓↓↓ Вставте сюди URL веб-додатка Apps Script (закінчується на /exec) ↓↓↓ */
-const RINO_STATS_URL = '';
+const RINO_STATS_URL = 'https://script.google.com/macros/s/AKfycbxuOkfmCBve1cl-zA7tV3P80BrC0EjW9FcQ9rPLqGbbjMZypsAQIVOD9YmncJaGm8Dg/exec';
 /* ↑↑↑ */
 const API = window.RINO_STATS_URL || RINO_STATS_URL;
 const VER = '1.0';
