@@ -3,11 +3,11 @@
 (function(){
 'use strict';
 /* ↓↓↓ Вставте сюди URL веб-додатка Apps Script (закінчується на /exec) ↓↓↓ */
-const RINO_STATS_URL = 'https://script.google.com/macros/s/AKfycbxuOkfmCBve1cl-zA7tV3P80BrC0EjW9FcQ9rPLqGbbjMZypsAQIVOD9YmncJaGm8Dg/exec';
+const RINO_STATS_URL = '';
 /* ↑↑↑ */
 const API = window.RINO_STATS_URL || RINO_STATS_URL;
 const VER = '1.0';
-const PKEY = 'rino-player', TKEY = 'rino-times', QKEY = 'rino-queue';
+const PKEY = 'rino-player', TKEY = 'rino-times', QKEY = 'rino-queue', BKEY = 'rino-block';
 const HEAVY = ['custom','tracks','lvbg','st'];   // великі картинки/музику на сервер не шлемо
 const BEAT_MS = 60e3;
 
@@ -112,8 +112,9 @@ function post(o){
   const ac = window.AbortController ? new AbortController() : null;
   const t = setTimeout(() => ac && ac.abort(), 20000);
   return fetch(API, { method: 'POST', body: JSON.stringify(o), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ac && ac.signal, keepalive: JSON.stringify(o).length < 60000 })
-    .then(r => r.json()).finally(() => clearTimeout(t));
+    .then(r => r.json()).then(r => { if (OWN[o.a] || o.batch) checkBlock(r, o); return r; }).finally(() => clearTimeout(t));
 }
+const OWN = { hello: 1, beat: 1, result: 1, nick: 1, save: 1 };
 function get(q){
   if (!API) return Promise.reject(new Error('no server'));
   return fetch(API + (API.includes('?') ? '&' : '?') + q).then(r => r.json());
@@ -130,6 +131,8 @@ async function flush(){
 /* ---------- старт ---------- */
 let online = null, boardAt = 0, ready = false;
 async function init(){
+  const saved = jget(BKEY, null);
+  if (saved) showBlock(saved);
   if (!me || !me.id) {
     const fromIdb = await idbGet();
     const c = cookieGet();
@@ -253,6 +256,7 @@ function report(lv, d, win, st, sec, first){
   if (!API) { rankBox.remove(); return; }
   post(o).then(r => {
     if (tok !== resToken) return;
+    if (r && r.blocked) { rankBox.textContent = ''; return; }
     if (!r || !r.ok) throw new Error('bad');
     rankBox.textContent = ''; boardAt = 0;
     if (r.me) rankBox.appendChild(el('div', 'rnPlace', '🏅 Ваше місце: ' + r.me.r + ' з ' + Math.max(r.total, r.players || 0) + ' (найкращий час ' + fmt(r.me.t) + ')'));
@@ -376,7 +380,7 @@ function drawOnline(d){
     const r = el('div', 'rnRow' + (me && p.n === me.nick ? ' rnMine' : ''));
     r.appendChild(el('i', 'rnDot'));
     const nm = el('span', 'nm', p.n);
-    nm.appendChild(el('span', 'sub', (p.ty ? p.ty + ' · ' : '') + 'пройдено ' + p.p + ' · ' + ago(p.ago)));
+    nm.appendChild(el('span', 'sub', 'пройдено ' + p.p + ' · ' + ago(p.ago)));
     r.appendChild(nm);
     r.appendChild(el('span', 'val', placeName(p.w)));
     w.appendChild(r);
@@ -470,7 +474,7 @@ function drawMe(){
     msg.textContent = 'Шукаю…';
     try {
       const r = await post({ a: 'restore', code: c });
-      if (!r.ok) { msg.textContent = r.err === 'not found' ? 'Такого коду немає.' : 'Не вдалося.'; return; }
+      if (!r.ok) { msg.textContent = r.err === 'not found' ? 'Такого коду немає.' : r.err === 'blocked' ? 'Цей гравець заблокований.' : 'Не вдалося.'; return; }
       if (!r.data) { msg.textContent = 'Для цього коду ще немає збереження.'; return; }
       msg.textContent = 'Знайдено «' + (r.nick || 'боєць') + '»: пройдено ' + r.pass + ' рівнів. Завантажую…';
       setTimeout(() => applyRestore(r), 600);
@@ -494,8 +498,6 @@ function drawMe(){
   });
   body.appendChild(w);
 
-  body.appendChild(el('h3', '', 'Пристрій'));
-  body.appendChild(el('p', 'rnNote', [DEV.model, DEV.os, DEV.br, DEV.scr].filter(Boolean).join(' · ')));
 }
 
 /* ---------- позивний ---------- */
@@ -550,7 +552,65 @@ function waitFree(fn){
 function askNickWhenFree(){
   if (me.nick) return;
   if (me.later && Date.now() - me.later < 6 * 3600e3 && !me.nickClash) return;
-  waitFree(() => { if (!me.nick) askNick(false); });
+  waitFree(() => { if (!me.nick && !blockInfo) askNick(false); });
+}
+
+/* ---------- блокування гравця ---------- */
+let blockEl = null, blockInfo = null, blockTimer = 0;
+function checkBlock(r, o){
+  if (!r) return;
+  let bl = r.blocked;
+  if (!bl && o && o.batch && Array.isArray(r.batch)) { const x = r.batch.find(b => b && b.blocked); bl = x && x.blocked; }
+  if (bl) showBlock(bl);
+  else if (r.ok && blockInfo && !(o && o.batch)) hideBlock();
+}
+const fmtDate = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return p(d.getDate()) + '.' + p(d.getMonth() + 1) + '.' + d.getFullYear() + ' о ' + p(d.getHours()) + ':' + p(d.getMinutes()); };
+function left(ms){
+  let s = Math.max(0, Math.round(ms / 1000)); const d = Math.floor(s / 86400); s %= 86400;
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60;
+  return (d ? d + ' дн ' : '') + String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(ss).padStart(2, '0');
+}
+function showBlock(bl){
+  if (!bl.forever && bl.until && bl.until <= Date.now()) { hideBlock(); return; }
+  blockInfo = bl; jset(BKEY, bl);
+  if (!blockEl) {
+    blockEl = el('div'); blockEl.id = 'rnBlock';
+    const box = el('div', 'rnBlockBox');
+    box.appendChild(el('div', 'rnBlockIc', '⛔'));
+    box.appendChild(el('h2', '', 'Доступ до гри обмежено'));
+    const rs = el('p', 'rnBlockReason'); rs.id = 'rnBlockReason'; box.appendChild(rs);
+    const un = el('p', 'rnBlockUntil'); un.id = 'rnBlockUntil'; box.appendChild(un);
+    const cd = el('div', 'rnBlockLeft'); cd.id = 'rnBlockLeft'; box.appendChild(cd);
+    const code = el('p', 'rnBlockCode'); code.id = 'rnBlockCode'; box.appendChild(code);
+    const again = el('button', 'primary', 'Перевірити ще раз'); again.type = 'button';
+    again.onclick = () => { again.disabled = true; hello().finally(() => setTimeout(() => again.disabled = false, 3000)); };
+    box.appendChild(again);
+    blockEl.appendChild(box);
+    ['keydown', 'keyup', 'keypress'].forEach(t => addEventListener(t, e => { if (blockInfo) { e.stopImmediatePropagation(); e.preventDefault(); } }, true));
+  }
+  if (!blockEl.isConnected) (document.body || document.documentElement).appendChild(blockEl);
+  ge('rnBlockReason').textContent = bl.reason ? 'Причина: ' + bl.reason : '';
+  ge('rnBlockUntil').textContent = bl.forever ? 'Блокування безстрокове.' : 'Доступ повернеться ' + fmtDate(bl.until) + '.';
+  ge('rnBlockCode').textContent = 'Якщо це помилка — зверніться до адміністратора гри й назвіть код: ' + (me && me.id || '—');
+  freeze();
+  clearInterval(blockTimer);
+  blockTimer = setInterval(() => {
+    if (!blockInfo) return clearInterval(blockTimer);
+    freeze();
+    if (blockInfo.forever) { ge('rnBlockLeft').textContent = ''; return; }
+    const ms = blockInfo.until - Date.now();
+    if (ms <= 0) { hideBlock(); hello(); return; }
+    ge('rnBlockLeft').textContent = left(ms);
+  }, 1000);
+}
+function freeze(){
+  try { running = false; } catch (e) {}
+  document.querySelectorAll('audio,video').forEach(a => { try { if (!a.paused) a.pause(); } catch (e) {} });
+}
+function hideBlock(){
+  blockInfo = null; clearInterval(blockTimer);
+  try { localStorage.removeItem(BKEY); } catch (e) {}
+  if (blockEl) blockEl.remove();
 }
 
 /* ---------- повідомлення ---------- */
@@ -603,6 +663,16 @@ const css = `
 .rnPick button{padding:6px 14px}
 .rnPick b{font-family:var(--display);min-width:110px;text-align:center}
 #rnNick{z-index:60}#rnStats{z-index:55}
+#rnBlock{position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;padding:20px;background:radial-gradient(ellipse at center,rgba(60,8,8,.96),rgba(5,8,10,.99));backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);color:#fff;font-family:var(--body,system-ui),sans-serif;text-align:center}
+.rnBlockBox{max-width:420px;display:flex;flex-direction:column;gap:10px;align-items:center;padding:26px 22px;border-radius:24px;background:rgba(255,255,255,.06);border:1px solid rgba(255,90,70,.45);box-shadow:0 20px 60px rgba(0,0,0,.6)}
+.rnBlockIc{font-size:64px;line-height:1}
+.rnBlockBox h2{margin:0;font-family:var(--display,system-ui);font-size:1.5rem}
+.rnBlockBox p{margin:0;color:#e9d6d3;font-size:.95rem}
+.rnBlockReason{font-weight:700;color:#fff!important}
+.rnBlockLeft{font-family:var(--display,monospace);font-size:2rem;color:#ffd166;letter-spacing:.04em;min-height:1em}
+.rnBlockLeft:empty{display:none}
+.rnBlockCode{font-size:.8rem!important;color:#b9a9a6!important}
+.rnBlockBox button{margin-top:6px;padding:12px 20px}
 .rnToast{position:fixed;left:50%;bottom:90px;transform:translate(-50%,20px);opacity:0;z-index:99;background:#0d2a33;color:#fff;border:1px solid rgba(255,209,102,.6);padding:10px 18px;border-radius:999px;font-weight:700;transition:.3s;pointer-events:none;max-width:90vw;text-align:center}
 .rnToast.on{opacity:1;transform:translate(-50%,0)}
 `;
